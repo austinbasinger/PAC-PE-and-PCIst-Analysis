@@ -1,0 +1,147 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%%    SCRIPT: Spectrogram_All_Subjects.m                    %%
+%%    Generates power spectra and TFRs for all 17 patients  %%
+%%    First 10 trials per subject, 1-30 Hz                  %%
+%%    Saves individual figures and a grand average          %%
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+clear all; close all; clc;
+
+directory = 'C:\Users\Austin\Data\';
+PREPROC_Folder = 'EEG_Data\PREPROC\';
+FIGURES_Folder = 'Figures_Spectrograms\';
+
+if ~exist([directory, FIGURES_Folder], 'dir')
+    mkdir([directory, FIGURES_Folder]);
+end
+
+subjects = [{'P01'},{'P02'},{'P03'},{'P04'},{'P05'},{'P06'},{'P07'},{'P08'},...
+    {'P09'},{'P10'},{'P11'},{'P12'},{'P13'},{'P14'},{'P15'},{'P16'},{'P17'}];
+
+% Add FieldTrip
+fieldtrip_path = 'C:\Users\Austin\AppData\Roaming\MathWorks\MATLAB Add-Ons\Collections\FieldTrip';
+addpath(fieldtrip_path);
+addpath(fullfile(fieldtrip_path, 'external', 'signal'));
+addpath(fullfile(fieldtrip_path, 'private'));
+ft_defaults;
+
+% Storage for grand average
+all_power_spectra = [];
+frequencies = [];
+
+for s = 1:length(subjects)
+    fprintf('Processing %s (%d/%d)...\n', subjects{s}, s, length(subjects));
+    
+    % Load data
+    f = [directory, PREPROC_Folder, 'DataCleanICA_AR_', subjects{s}, '.mat'];
+    load(f);
+    ft_data = data; 
+    clear data;
+    
+    % Exclude non-EEG channels
+    chans2exclude = {'A1', 'A2', 'COMNT', 'SCALE'};
+    chan_idx = find(~ismember(ft_data.label, chans2exclude));
+    
+    % Select EEG channels and first 10 trials
+    cfg = [];
+    cfg.trials = 1:min(10, length(ft_data.trial));
+    cfg.channel = ft_data.label(chan_idx);
+    data_sel = ft_selectdata(cfg, ft_data);
+    
+    % 1) Power Spectrum
+    cfg = [];
+    cfg.method = 'mtmconvol';
+    cfg.taper = 'hanning';
+    cfg.foi = 1:1:30;
+    cfg.t_ftimwin = ones(length(cfg.foi),1) .* 0.5;
+    cfg.toi = 0:0.05:15;
+    
+    freq = ft_freqanalysis(cfg, data_sel);
+    
+    cfg = [];
+    cfg.avgoverchan = 'yes';
+    cfg.avgovertime = 'yes';
+    freq_avg = ft_selectdata(cfg, freq);
+    
+    power = squeeze(freq_avg.powspctrm);
+    
+    if isempty(all_power_spectra)
+        frequencies = freq_avg.freq;
+        all_power_spectra = zeros(length(subjects), length(frequencies));
+    end
+    all_power_spectra(s, :) = power;
+    
+    % 2) Time-Frequency Representation (TFR)
+    cfg = [];
+    cfg.method = 'mtmconvol';
+    cfg.taper = 'hanning';
+    cfg.foi = 1:1:30;
+    cfg.t_ftimwin = 0.2 * ones(length(cfg.foi),1);
+    cfg.toi = 0.5:0.05:(15-0.5);
+    
+    freq_tfr = ft_freqanalysis(cfg, data_sel);
+    
+    cfg = [];
+    cfg.avgoverchan = 'yes';
+    freq_tfr_avg = ft_selectdata(cfg, freq_tfr);
+    
+    % Create figure for individual subject
+    figure('Position', [100 100 1000 500], 'Visible', 'off');
+    
+    subplot(1,2,1);
+    plot(frequencies, power, 'k-', 'LineWidth', 2);
+    hold on;
+    xline(10, 'r--', 'LineWidth', 1.5);
+    xline(8, 'b:', 'LineWidth', 1);
+    xline(12, 'b:', 'LineWidth', 1);
+    xlabel('Frequency (Hz)'); ylabel('Absolute Power');
+    title(sprintf('%s: Power Spectrum', subjects{s}));
+    grid on; xlim([1 30]);
+    
+    subplot(1,2,2);
+    imagesc(freq_tfr_avg.time, freq_tfr_avg.freq, squeeze(freq_tfr_avg.powspctrm));
+    axis xy;
+    ylabel('Frequency (Hz)'); xlabel('Time (s)');
+    title(sprintf('%s: TFR', subjects{s}));
+    colorbar;
+    ylim([1 30]);
+    hold on;
+    plot([0 15], [10 10], 'r--', 'LineWidth', 1.5);
+    plot([0 15], [8 8], 'b:', 'LineWidth', 1);
+    plot([0 15], [12 12], 'b:', 'LineWidth', 1);
+    
+    saveas(gcf, [directory, FIGURES_Folder, 'Spectrogram_', subjects{s}, '.png']);
+    close(gcf);
+end
+
+%% 3) Plot Grand Average Power Spectrum
+fprintf('\nGenerating Grand Average Spectrogram...\n');
+
+mean_power = mean(all_power_spectra, 1);
+std_power = std(all_power_spectra, 0, 1);
+sem_power = std_power / sqrt(length(subjects));
+
+figure('Position', [100 100 800 600]);
+hold on;
+
+% Plot SEM shading
+x_fill = [frequencies, fliplr(frequencies)];
+y_fill = [mean_power + sem_power, fliplr(mean_power - sem_power)];
+fill(x_fill, y_fill, [0.8 0.8 0.8], 'EdgeColor', 'none', 'FaceAlpha', 0.5);
+
+% Plot Mean Line
+plot(frequencies, mean_power, 'k-', 'LineWidth', 2.5);
+
+% Highlight bands
+xline(10, 'r--', 'LineWidth', 1.5);
+xline(8, 'b:', 'LineWidth', 1.5);
+xline(12, 'b:', 'LineWidth', 1.5);
+
+xlabel('Frequency (Hz)', 'FontSize', 14);
+ylabel('Absolute Power (Mean ± SEM)', 'FontSize', 14);
+title('Grand Average Power Spectrum (All 17 Patients)', 'FontSize', 16);
+grid on;
+xlim([1 30]);
+
+saveas(gcf, [directory, FIGURES_Folder, 'Spectrogram_GrandAverage.png']);
+fprintf('Done. Figures saved in: %s%s\n', directory, FIGURES_Folder);
