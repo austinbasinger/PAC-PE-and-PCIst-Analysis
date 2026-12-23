@@ -195,7 +195,7 @@ for b = 1:length(bands)
         band_labels{b}, p_boot_3M, p_boot_6M);
 end
 
-%% 6) Backward Elimination Regression - Word-level PAC for each band
+%% 6) Backward Elimination Regression - Per Band + Combined Theta-Alpha
 fprintf('\n============================================\n');
 fprintf('=== BACKWARD ELIMINATION REGRESSION ===\n');
 fprintf('============================================\n\n');
@@ -223,12 +223,19 @@ for t = 1:2
     
     Y_norm = norminv((tiedrank(Y) - 0.5) / length(Y));
     
+    % Loop through individual bands
     for b = 1:length(bands)
-        pac_vals = squeeze(PAC_data(:, b, 1));  % Word level
+        pac_words = squeeze(PAC_data(subs, b, 1));
+        pac_phrases = squeeze(PAC_data(subs, b, 2));
+        pac_sentences = squeeze(PAC_data(subs, b, 3));
         
-        X_full = [ones(n_reg,1), X_age, X_gcs, X_days, X_ct, pac_vals(subs)];
+        X_full = [ones(n_reg,1), X_age, X_gcs, X_days, X_ct, ...
+                  pac_words, pac_phrases, pac_sentences];
+        
         pred_names = {'(Intercept)', 'Age', 'GCS', 'Days', 'CT', ...
-            sprintf('PAC_%s_words', bands{b})};
+            sprintf('PAC_%s_words', bands{b}), ...
+            sprintf('PAC_%s_phrases', bands{b}), ...
+            sprintf('PAC_%s_sentences', bands{b})};
         
         X_curr = X_full;
         pred_curr = pred_names;
@@ -283,6 +290,71 @@ for t = 1:2
         fprintf('  %s: R2 = %.3f, adjR2 = %.3f, p = %.4f | Retained: %s\n', ...
             band_labels{b}, final_R2, final_adjR2, final_p, pred_str);
     end
+    
+    % Combined Theta-Alpha Regression (executes at the end of each timepoint block)
+    theta_words = squeeze(PAC_data(subs, 2, 1));
+    theta_phrases = squeeze(PAC_data(subs, 2, 2));
+    theta_sentences = squeeze(PAC_data(subs, 2, 3));
+    
+    alpha_words = squeeze(PAC_data(subs, 3, 1));
+    alpha_phrases = squeeze(PAC_data(subs, 3, 2));
+    alpha_sentences = squeeze(PAC_data(subs, 3, 3));
+    
+    X_full = [ones(n_reg,1), X_age, X_gcs, X_days, X_ct, ...
+              theta_words, theta_phrases, theta_sentences, ...
+              alpha_words, alpha_phrases, alpha_sentences];
+              
+    pred_names = {'(Intercept)', 'Age', 'GCS', 'Days', 'CT', ...
+        'Theta_Words', 'Theta_Phrases', 'Theta_Sentences', ...
+        'Alpha_Words', 'Alpha_Phrases', 'Alpha_Sentences'};
+    
+    X_curr = X_full;
+    pred_curr = pred_names;
+    removed = {};
+    final_R2 = 0; final_adjR2 = 0; final_F = NaN; final_p = NaN;
+    final_preds = {};
+    
+    while true
+        [bb, ~, ~, ~, stats] = regress(Y_norm, X_curr);
+        R2 = stats(1); F = stats(2); p_model = stats(3);
+        adjR2 = 1 - (1-R2) * (n_reg-1) / (n_reg - size(X_curr,2));
+        
+        resid = Y_norm - X_curr*bb;
+        s2 = sum(resid.^2) / (n_reg - size(X_curr,2));
+        cov_b = s2 * inv(X_curr'*X_curr);
+        se_b = sqrt(diag(cov_b));
+        t_vals = bb ./ se_b;
+        p_vals = 2 * (1 - tcdf(abs(t_vals), n_reg - size(X_curr,2)));
+        
+        if length(pred_curr) <= 1
+            final_R2 = R2; final_adjR2 = adjR2;
+            final_F = F; final_p = p_model;
+            final_preds = {};
+            break;
+        end
+        
+        p_nonint = p_vals(2:end);
+        [max_p, max_idx] = max(p_nonint);
+        
+        if max_p > 0.1
+            remove_idx = max_idx + 1;
+            removed{end+1} = pred_curr{remove_idx};
+            keep = setdiff(1:length(pred_curr), remove_idx);
+            X_curr = X_curr(:, keep);
+            pred_curr = pred_curr(keep);
+        else
+            final_R2 = R2; final_adjR2 = adjR2;
+            final_F = F; final_p = p_model;
+            final_preds = pred_curr(2:end);
+            break;
+        end
+    end
+    
+    pred_str = strjoin(final_preds, ', ');
+    if isempty(pred_str), pred_str = '(none)'; end
+    
+    fprintf('  Theta-Alpha Combined: R2 = %.3f, adjR2 = %.3f, p = %.4f | Retained: %s\n', ...
+        final_R2, final_adjR2, final_p, pred_str);
 end
 
 %% 7) Save
